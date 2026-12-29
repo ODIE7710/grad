@@ -7,6 +7,12 @@ Helm chart, the four SDKs and the CLI) shares one version, and the format follow
 
 ## Unreleased
 
+## [0.12.2] - 2026-12-29
+
+- Place local inference on available Linux GPUs and improve private worker recovery ([#332](https://github.com/Gradiated/grad/pull/332))
+- Enforce cloud workspace retention and preserve saved model artifacts ([#329](https://github.com/Gradiated/grad/pull/329))
+- Honor pinned eval samples and preserve file import retry keys and metadata across SDKs ([#330](https://github.com/Gradiated/grad/pull/330))
+
 ### Fixed
 
 - Python evals now dry-run local scorers on the pinned dataset version.
