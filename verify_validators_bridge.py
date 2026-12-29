@@ -24,17 +24,17 @@ SOURCES = {
 
 # server/rust/src/evals/scoring.rs: graders_consume_the_reasoning_prefix_once
 SHARED = [
-    ("choice", "Answer: B\n</think>\n\nAnswer: C", "C", 1.0),
-    ("choice", "Answer: B\n</think>\n\nAnswer: C", "B", 0.0),
-    ("final_number", "42\n</think>\n", "42", 0.0),
-    ("math_equivalence", "\\boxed{7}\n</think>\n4", "4", 1.0),
-    ("choice", "Answer: A ...</think> Answer: B", "B", 0.0),
-    ("choice", "B. Note the </think> tag closes reasoning.", "B", 1.0),
-    ("choice", " ThinkingAnswer: B", "B", 0.0),
-    ("math_equivalence", "\\boxed{4}. The tag </think> closes reasoning.", "4", 1.0),
-    ("choice", "Answer: B</think>C", "work</think>C", 1.0),
-    ("choice", "Answer: C...B", "work</think>C", 0.0),
-    ("math_equivalence", " Thinkingwork</think>\\boxed{4}. The tag </think> closes reasoning.", "4", 1.0),
+    ('choice', 'Answer: B\n</think>\n\nAnswer: C', 'C', 1.0),
+    ('choice', 'Answer: B\n</think>\n\nAnswer: C', 'B', 0.0),
+    ('final_number', '42\n</think>\n', '42', 0.0),
+    ('math_equivalence', '\\boxed{7}\n</think>\n4', '4', 1.0),
+    ('choice', 'Answer: A ...</think> Answer: B', 'B', 0.0),
+    ('choice', 'B. Note the </think> tag closes reasoning.', 'B', 1.0),
+    ('choice', '<think>Answer: B', 'B', 0.0),
+    ('math_equivalence', '\\boxed{4}. The tag </think> closes reasoning.', '4', 1.0),
+    ('choice', 'Answer: B</think>C', 'work</think>C', 1.0),
+    ('choice', 'Answer: C</think>B', 'work</think>C', 0.0),
+    ('math_equivalence', '<think>work</think>\\boxed{4}. The tag </think> closes reasoning.', '4', 1.0),
 ]
 
 INSTRUCTION = "Answer with the letter of the correct option, for example 'Answer: B'."
