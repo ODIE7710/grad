@@ -27,12 +27,15 @@ jobs:
           /tmp/trainer-venv/bin/pip install --no-cache-dir -r server/trainer/requirements-dev.txt
           /tmp/trainer-venv/bin/pip install --no-cache-dir "httpx==0.29.0"
 
-      - name: Trainer ValidatorTests
+      - name: Trainer GRPO and benchmark tests
         working-directory: server/trainer
         env:
           GRAD_TEST_THREADS: "4"
           HF_HUB_OFFLINE: "1"
-        run: PYTHONPATH=. /tmp/trainer-venv/bin/python -m unittest discover -s tests -p "test_torch_grpo.py" -k ValidatorTests -v
+          GRAD_OFFLINE: "1"
+        run: |
+          PYTHONPATH=. /tmp/trainer-venv/bin/python -m unittest discover -s tests -p "test_torch_grpo.py" -v
+          PYTHONPATH=. /tmp/trainer-venv/bin/python -m unittest discover -s tests -p "test_benchmarks.py" -v
 
       - name: Python SDK validator tests
         env:
