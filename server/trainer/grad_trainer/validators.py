@@ -38,23 +38,34 @@ _REL_TOL = 1e-6
 _MAX_MATH_DEPTH = 48
 
 _NUMBER_RE = re.compile(r"(?<!\d)-?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)")
-# Only an example cue marks an answer as illustrative. Quotes and Markdown also
-# occur in genuine answers. Possessive repeats prevent backtracking over padding.
+# The possessive *+ repeats match the same text as plain ones here, without cubic backtracking
+# over a long run of asterisks or spaces after "Answer".
 _LABELED_CHOICE_RE = re.compile(
     r"""
     (?P<example>
-        \b(?i:example\b(?:[ \t]++(?:is|was|of)\b)?|e\.g\.)
-        [\s:：,'"`‘“*]*+(?i:the\s++)?
+        # Keep conclusions like "In this example, the answer is C".
+        (?i:
+            \b(?:for|as\s++an)\s++example\b | \be\.g\.
+          | \bexample\b(?:[ \t]*+[:：]|[ \t]++(?:is|was|of)\b)
+          | (?m:^[ \t]*+example\b)
+        )
+        [\s(:：,*]*+
+        # A fenced answer can have a language tag on the opening line.
+        (?:(?:`{3,}+|~{3,}+)(?:[\w+.-]++[ \t]*+\r?\n)?[\s*]*+)?
+        (?i:the\s++)?
     )?
+    # A directional opener can touch the cue. A straight quote after a
+    # word can instead close a phrase such as "for example".
+    (?:(?P<label_quote>[‘“]|(?<!\w)['"`])(?(example)[\s*]*+|[ \t*]*+)(?i:the[ \t]++)?)?
     \b(?i:(?P<final>final\s++)?answer\b(?:\s++is\b)?)
     \**+\s*+[:：]?\**+\s*+
-    (?:['"`‘“]\s*+(?:(?i:answer)\s*+[:：]\s*+)?)?  # Final answer is "C" or "Answer: C".
+    (?:(?P<quote>['"`‘“])\s*+(?:(?i:answer)\s*+[:：]\s*+)?)?  # Final answer is "C" or "Answer: C".
     (?:
-        \((?P<parenthesized>[A-Pa-p])\)
+        (?P<bold>\*\*)?\((?P<parenthesized>[A-Pa-p])\)(?(bold)\*\*)
       | \**+(?P<bare>
             [A-HJ-P]
           | I(?!\s++[a-z]|['’][a-z])               # Exclude "I think" and "I'm".
-          | [a-p](?=[ \t*.'"`’”!?]*+(?:\r?\n|$))  # Exclude "answer is a possibility".
+          | [a-p]
         )\b
     )
     """,
@@ -62,6 +73,8 @@ _LABELED_CHOICE_RE = re.compile(
 )
 _BARE_CHOICE_RE = re.compile(r"\(?([A-Pa-p])[).:\s]*")
 _LEADING_CHOICE_RE = re.compile(r"\(?([A-P])[).:]")
+_CHOICE_QUOTES = {"'": "'", '"': '"', "`": "`", "‘": "’", "“": "”"}
+_OPTION_MARKER_RE = re.compile(r"(?:^|[\s;])\(?([A-P])([).:])")
 _BOXED_RE = re.compile(r"\\(?:boxed|fbox)\b")
 _BRACE_TOKEN_RE = re.compile(r"\\.|[{}]", re.DOTALL)
 _ANSWER_LINE_RE = re.compile(
@@ -213,6 +226,124 @@ def final_number_matches(output: str, reference: str | None) -> bool:
     return want is not None and got is not None and abs(want - got) < 1e-6
 
 
+def _lowercase_choice(match: re.Match[str]) -> bool:
+    """A lowercase word like 'a' needs a line ending or a matching closing quote."""
+    text = match.string
+    end = match.end()
+    while end < len(text) and text[end] in " \t*.!?":
+        end += 1
+    # A quote before the label may close an earlier phrase. A bare answer
+    # at line end is still valid unless a quote was opened after the label.
+    if not match.group("quote") and (end == len(text) or text[end] in "\r\n"):
+        return True
+    opening = match.group("quote") or match.group("label_quote")
+    return bool(opening and text.startswith(_CHOICE_QUOTES[opening], end) and not text[end + 1:end + 2].isalnum())
+
+
+def _inside_choice_code(prefix: str, suffix: str) -> bool:
+    """Check for a code span or fence surrounding a standalone directive."""
+    fence = ""
+    paragraph_start = offset = 0
+    for raw in prefix.splitlines(keepends=True):
+        offset += len(raw)
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+                paragraph_start = offset
+        elif not line:
+            paragraph_start = offset
+        elif opener := re.match(r"`{3,}|~{3,}", line):
+            # A backtick fence cannot have backticks in its info string.
+            # In particular, a self-contained code span doesn't open a fence.
+            if line[0] == "~" or "`" not in line[opener.end():]:
+                fence = opener[0]
+    if fence:
+        return True
+
+    # A span ends at the next run of its own width. Backslashes and runs of
+    # other widths are literal inside it, even if the sample uses backticks.
+    closing = re.match(r"""[ \t)*.'"`’”!?]++""", suffix)
+    if not closing or "`" not in closing[0]:
+        return False
+    prefix = prefix[paragraph_start:]
+    # Index the last possible closer so unmatched runs don't hide a later span.
+    last_run = {len(run[0]): run.start() for run in re.finditer(r"`+", prefix + "\n" + closing[0])}
+    span_width = 0
+    for run in re.finditer(r"`+", prefix):
+        width = len(run[0])
+        if span_width:
+            if width == span_width:
+                span_width = 0
+            continue
+        # Outside a span an odd number of backslashes escapes the first tick.
+        pos = run.start()
+        while pos and prefix[pos - 1] == "\\":
+            pos -= 1
+        width -= (run.start() - pos) % 2
+        if last_run.get(width, -1) > run.start():
+            span_width = width
+    return bool(span_width)
+
+
+def _echoed_options(text: str, suffix: str) -> bool:
+    """Distinguish a list of options from a leading answer that mentions another choice."""
+    labels = _OPTION_MARKER_RE.finditer(text)
+    first = next(labels, None)
+    if first is None or first.start() != 0:
+        return False
+    # A standalone benchmark directive can follow a single copied option.
+    # Inside a Markdown quotation, require independent evidence of a list.
+    directive = "answer with the letter of the correct option,"
+    prefix, _, last_line = text.rstrip().rpartition("\n")
+    last_line = last_line.strip().lower()
+    if last_line == directive and not _inside_choice_code(prefix, suffix):
+        return True
+    intro = last_line.removesuffix(directive)
+    # A colon may belong to a wrapped option ("Dear\nSir:"). Look through
+    # closing Markdown for sentence punctuation, excluding abbreviated titles.
+    quoted_directive = False
+    if prefix and intro != last_line and intro.rstrip().endswith((":", "：")):
+        prior = prefix.rstrip(""" \t\r\n*_~`'"’”)""")
+        quoted_directive = prior.endswith((".", "!", "?")) and not re.search(r"\b(?:Dr|Mr|Mrs|Ms|Prof)\.$", prior)
+        # A reference such as "with C. Smith" can also end an explanation.
+        if not quoted_directive and re.search(r"\b(?:directions|instructions|prompt)\b", intro):
+            quoted_directive = bool(re.search(r"\b(?:with|by|from|to) [A-Z]\. [A-Z]\w+$", prior))
+    inline_directive = intro[-1:].isspace() and not quoted_directive
+    line_end = text.find("\n")
+    second = ord(first[1]) + 1
+    seen_second = False
+    for marker in labels:
+        pos = marker.start(1)
+        while pos and text[pos - 1] in "( \t":
+            pos -= 1
+        if pos and text[pos - 1] in ";\r\n":
+            return True
+        # Only infer a flattened list from markers on the first line.
+        # Initials in later explanatory prose should not erase a choice.
+        if line_end != -1 and marker.start(1) > line_end:
+            continue
+        if marker[2] != first[2]:
+            continue
+        if text[max(0, pos - 6):pos].lower() in ("option", "choice"):
+            continue
+        tail = text[marker.end():marker.end() + 4]
+        initials = marker[2] == "." and re.match(r"[A-Z]\.", tail)
+        # An option can wrap before the directive. Ambiguous initials like
+        # "B.C." need the directive on the same line as the markers.
+        if inline_directive and ord(marker[1]) == second and (not initials or not prefix):
+            return True
+        if initials and not re.match(r"[A-Z]\.", tail[2:]):
+            continue
+        if seen_second and ord(marker[1]) == second + 1:
+            return True
+        if ord(marker[1]) == second:
+            if first[1] == "A" and not initials and not quoted_directive:
+                return True
+            seen_second = True
+    return False
+
+
 def choice_matches(output: str, reference: str | None) -> bool:
     """Match ``reference`` against a choice, preferring the last explicit final answer."""
     if reference is None:
@@ -222,12 +353,15 @@ def choice_matches(output: str, reference: str | None) -> bool:
         return False
     text = output.strip()
     first = final = None
-    example_end = 0
+    example_start = example_end = 0
     for match in _LABELED_CHOICE_RE.finditer(text):
-        if match.group("example"):
-            example_end = match.end()
+        bare_letter = match.group("bare")
+        if bare_letter and bare_letter.islower() and not _lowercase_choice(match):
             continue
-        letter = match.group("parenthesized") or match.group("bare")
+        if match.group("example"):
+            example_start, example_end = match.span()
+            continue
+        letter = match.group("parenthesized") or bare_letter
         if match.group("final"):
             final = letter
         elif first is None:
@@ -236,9 +370,11 @@ def choice_matches(output: str, reference: str | None) -> bool:
     if chosen is not None:
         return chosen.upper() == want
     if example_end:
-        # A prompt may start with "A. ...". Only score a standalone choice after its example.
-        suffix = text[example_end:].lstrip(""" \t\r\n*.'"`’”!?""")
+        # A leading choice may be the first option of an echoed question.
+        suffix = text[example_end:].lstrip(""" \t\r\n)*.'"`~’”!?""")
         bare = _BARE_CHOICE_RE.fullmatch(suffix)
+        if bare is None and not _echoed_options(text[:example_start], text[example_end:]):
+            bare = _LEADING_CHOICE_RE.match(text)
     else:
         bare = _BARE_CHOICE_RE.fullmatch(text) or _LEADING_CHOICE_RE.match(text)
     return bare is not None and bare.group(1).upper() == want
